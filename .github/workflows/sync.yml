@@ -1,0 +1,61 @@
+name: MyClash + AWAvenue
+on:
+  push:
+    paths: ['.github/workflows/sync.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '37 21 * * *'
+permissions:
+  contents: write
+concurrency: myclash-sync
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download upstream at one revision
+        run: |
+          set -eu
+          sha=$(curl -fsSL --retry 3 https://api.github.com/repos/AIsouler/MyClash/commits/main | jq -er '.sha | select(test("^[a-f0-9]{40}$"))')
+          base="https://raw.githubusercontent.com/AIsouler/MyClash/$sha"
+          curl -fsSL --retry 3 "$base/Script/concordScript.js" -o original.js
+          curl -fsSL --retry 3 "$base/LICENSE" -o LICENSE-MyClash
+          grep -q 'MIT License' LICENSE-MyClash
+      - name: Merge and validate without running downloaded code
+        run: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('original.js').read_text()
+          provider = "      'category-ads': {"
+          rule = "rules: ['RULE-SET,category-ads,AdBlock']"
+          if any(s.count(key)!=1 for key in (provider,rule,"name: 'AdBlock'",'AdBlock: true','function main(config)')) or 'awa_ads' in s:
+              raise SystemExit('Unexpected upstream structure. Review before updating.')
+          block = """      awa_ads: {
+                  type: 'http',
+                  format: 'yaml',
+                  behavior: 'classical',
+                  interval: 86400,
+                  url: 'https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Clash-Classical.yaml',
+                  path: './ruleset/awa_ads.yaml',
+                },
+          """
+          pair = "rules: ['RULE-SET,category-ads,AdBlock', 'RULE-SET,awa_ads,AdBlock']"
+          out = s.replace(provider,block+provider).replace(rule,pair)
+          if out.count(block)!=1 or out.count(pair)!=1 or out.replace(block,'').replace(pair,rule)!=s:
+              raise SystemExit('Invalid merge')
+          Path('concordScript-AWAvenue.js').write_text(out)
+          PY
+          node --check concordScript-AWAvenue.js
+      - name: Publish only changes
+        run: |
+          set -eu
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add concordScript-AWAvenue.js LICENSE-MyClash
+          if ! git diff --cached --quiet; then
+            git commit -m 'Sync MyClash with AWAvenue'
+            git push
+          fi
+          echo "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/concordScript-AWAvenue.js" >> "$GITHUB_STEP_SUMMARY"
